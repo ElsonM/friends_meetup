@@ -1,89 +1,632 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+import os
+import asyncio
+import logging
+import uuid
+import secrets as py_secrets
+from datetime import datetime, timezone, timedelta, date
+from typing import List, Optional, Dict, Any
+
+import bcrypt
+import jwt
+import resend
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr
+
+# --------------------------------------------------------------------------
+# Config / DB
+# --------------------------------------------------------------------------
+mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ["DB_NAME"]]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ["JWT_SECRET"]
+JWT_ALG = "HS256"
+ACCESS_TTL_MIN = 60 * 24  # 1 day for friend app simplicity
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+APP_NAME = os.environ.get("APP_NAME", "Hangout")
+if RESEND_API_KEY:
+    resend.api_key = RESEND_API_KEY
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="Hangout — Friends Meetup Manager")
+api = APIRouter(prefix="/api")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TTL_MIN),
+        "type": "access",
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+
+def set_auth_cookie(response: Response, token: str):
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=ACCESS_TTL_MIN * 60,
+        path="/",
+    )
+
+
+def clear_auth_cookie(response: Response):
+    response.delete_cookie("access_token", path="/")
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sanitize_user(u: Dict[str, Any]) -> Dict[str, Any]:
+    u = dict(u)
+    u.pop("_id", None)
+    u.pop("password_hash", None)
+    return u
+
+
+async def get_current_user(request: Request) -> Dict[str, Any]:
+    token = request.cookies.get("access_token")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Invalid token type")
+        user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        user.pop("password_hash", None)
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
+async def send_email_bg(to_email: str, subject: str, html: str):
+    """Send email via Resend. Silent no-op if no API key configured."""
+    if not RESEND_API_KEY:
+        logger.info(f"[EMAIL-MOCK] to={to_email} subject={subject}")
+        return
+    try:
+        params = {"from": SENDER_EMAIL, "to": [to_email], "subject": subject, "html": html}
+        await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        logger.error(f"Email send failed: {e}")
+
+
+# --------------------------------------------------------------------------
+# Models
+# --------------------------------------------------------------------------
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str = Field(min_length=1, max_length=80)
+    birthday: Optional[str] = None  # YYYY-MM-DD
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: Optional[str] = ""
+    emoji: Optional[str] = None
+
+
+class JoinGroupIn(BaseModel):
+    invite_code: str
+
+
+class MeetupCreate(BaseModel):
+    group_id: str
+    title: str = Field(min_length=1, max_length=120)
+    place: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = ""
+    # Either scheduled_at (ISO datetime) OR date_options (list of ISO datetimes) for poll
+    scheduled_at: Optional[str] = None
+    date_options: Optional[List[str]] = None
+
+
+class VoteAvailabilityIn(BaseModel):
+    status: str  # "yes" | "no" | "maybe"
+
+
+class VoteDateOptionIn(BaseModel):
+    option_ids: List[str]  # user's selected options (can be empty to clear)
+
+
+class EventCreate(BaseModel):
+    group_id: str
+    title: str = Field(min_length=1, max_length=120)
+    event_date: str  # YYYY-MM-DD
+    kind: str = "event"  # "birthday" | "event"
+    description: Optional[str] = ""
+    recurring_yearly: bool = False
+    person_name: Optional[str] = None
+
+
+# --------------------------------------------------------------------------
+# Startup / indexes / seed
+# --------------------------------------------------------------------------
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("id", unique=True)
+    await db.groups.create_index("id", unique=True)
+    await db.groups.create_index("invite_code", unique=True)
+    await db.meetups.create_index("id", unique=True)
+    await db.meetups.create_index("group_id")
+    await db.events.create_index("id", unique=True)
+    await db.events.create_index("group_id")
+    await db.availability.create_index([("meetup_id", 1), ("user_id", 1)], unique=True)
+    await db.date_votes.create_index([("meetup_id", 1), ("user_id", 1)], unique=True)
+    await seed_admin()
+
+
+async def seed_admin():
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@meetup.app").lower()
+    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
+    admin_name = os.environ.get("ADMIN_NAME", "Admin")
+    existing = await db.users.find_one({"email": admin_email})
+    if existing is None:
+        uid = new_id()
+        await db.users.insert_one(
+            {
+                "id": uid,
+                "email": admin_email,
+                "password_hash": hash_password(admin_password),
+                "name": admin_name,
+                "birthday": "1995-04-15",
+                "role": "admin",
+                "created_at": iso_now(),
+            }
+        )
+        # Seed a default group with invite code
+        gid = new_id()
+        await db.groups.insert_one(
+            {
+                "id": gid,
+                "name": "The Crew",
+                "description": "Our default friend group — hangouts, birthdays, plans.",
+                "emoji": "🎉",
+                "invite_code": py_secrets.token_hex(4).upper(),
+                "owner_id": uid,
+                "member_ids": [uid],
+                "created_at": iso_now(),
+            }
+        )
+    elif not verify_password(admin_password, existing.get("password_hash", "")):
+        await db.users.update_one(
+            {"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password)}}
+        )
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    client.close()
+
+
+# --------------------------------------------------------------------------
+# Auth routes
+# --------------------------------------------------------------------------
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Hangout API", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api.post("/auth/register")
+async def register(body: RegisterIn, response: Response):
+    email = body.email.lower()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    uid = new_id()
+    doc = {
+        "id": uid,
+        "email": email,
+        "password_hash": hash_password(body.password),
+        "name": body.name,
+        "birthday": body.birthday,
+        "role": "user",
+        "created_at": iso_now(),
+    }
+    await db.users.insert_one(doc)
+    token = create_access_token(uid, email)
+    set_auth_cookie(response, token)
+    return {"user": sanitize_user(doc), "token": token}
 
-# Include the router in the main app
-app.include_router(api_router)
 
+@api.post("/auth/login")
+async def login(body: LoginIn, response: Response):
+    email = body.email.lower()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_access_token(user["id"], email)
+    set_auth_cookie(response, token)
+    return {"user": sanitize_user(user), "token": token}
+
+
+@api.post("/auth/logout")
+async def logout(response: Response, user=Depends(get_current_user)):
+    clear_auth_cookie(response)
+    return {"ok": True}
+
+
+@api.get("/auth/me")
+async def me(user=Depends(get_current_user)):
+    return user
+
+
+# --------------------------------------------------------------------------
+# Groups
+# --------------------------------------------------------------------------
+@api.post("/groups")
+async def create_group(body: GroupCreate, user=Depends(get_current_user)):
+    gid = new_id()
+    doc = {
+        "id": gid,
+        "name": body.name,
+        "description": body.description or "",
+        "emoji": body.emoji or "🎉",
+        "invite_code": py_secrets.token_hex(4).upper(),
+        "owner_id": user["id"],
+        "member_ids": [user["id"]],
+        "created_at": iso_now(),
+    }
+    await db.groups.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/groups")
+async def list_my_groups(user=Depends(get_current_user)):
+    cursor = db.groups.find({"member_ids": user["id"]}, {"_id": 0})
+    return await cursor.to_list(200)
+
+
+@api.get("/groups/{group_id}")
+async def get_group(group_id: str, user=Depends(get_current_user)):
+    grp = await db.groups.find_one({"id": group_id}, {"_id": 0})
+    if not grp or user["id"] not in grp.get("member_ids", []):
+        raise HTTPException(status_code=404, detail="Group not found")
+    members = await db.users.find(
+        {"id": {"$in": grp["member_ids"]}}, {"_id": 0, "password_hash": 0}
+    ).to_list(200)
+    grp["members"] = members
+    return grp
+
+
+@api.post("/groups/join")
+async def join_group(body: JoinGroupIn, user=Depends(get_current_user)):
+    code = body.invite_code.strip().upper()
+    grp = await db.groups.find_one({"invite_code": code})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Invalid invite code")
+    if user["id"] in grp.get("member_ids", []):
+        grp.pop("_id", None)
+        return grp
+    await db.groups.update_one({"id": grp["id"]}, {"$addToSet": {"member_ids": user["id"]}})
+    grp = await db.groups.find_one({"id": grp["id"]}, {"_id": 0})
+    return grp
+
+
+@api.delete("/groups/{group_id}/members/{user_id}")
+async def leave_group(group_id: str, user_id: str, user=Depends(get_current_user)):
+    if user_id != user["id"]:
+        raise HTTPException(status_code=403, detail="Cannot remove others")
+    await db.groups.update_one({"id": group_id}, {"$pull": {"member_ids": user_id}})
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# Meetups
+# --------------------------------------------------------------------------
+async def _ensure_member(group_id: str, user_id: str):
+    grp = await db.groups.find_one({"id": group_id, "member_ids": user_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=403, detail="Not a member of this group")
+    return grp
+
+
+@api.post("/meetups")
+async def create_meetup(body: MeetupCreate, user=Depends(get_current_user)):
+    grp = await _ensure_member(body.group_id, user["id"])
+    if not body.scheduled_at and not body.date_options:
+        raise HTTPException(status_code=400, detail="Provide scheduled_at or date_options")
+    mid = new_id()
+    options = []
+    if body.date_options:
+        for opt in body.date_options:
+            options.append({"id": new_id(), "datetime": opt})
+    doc = {
+        "id": mid,
+        "group_id": body.group_id,
+        "title": body.title,
+        "place": body.place,
+        "description": body.description or "",
+        "scheduled_at": body.scheduled_at,
+        "date_options": options,
+        "created_by": user["id"],
+        "created_at": iso_now(),
+    }
+    await db.meetups.insert_one(doc)
+    doc.pop("_id", None)
+    # email members
+    member_emails = await db.users.find(
+        {"id": {"$in": grp["member_ids"]}}, {"_id": 0, "email": 1, "name": 1}
+    ).to_list(200)
+    subject = f"New meetup in {grp['name']}: {body.title}"
+    html = f"""
+    <div style='font-family:Nunito,sans-serif'>
+      <h2>{grp.get('emoji','🎉')} New meetup!</h2>
+      <p><b>{body.title}</b> at <b>{body.place}</b></p>
+      <p>{body.description or ''}</p>
+      <p>Open {APP_NAME} to cast your vote.</p>
+    </div>
+    """
+    for m in member_emails:
+        if m.get("email") and m["email"] != user["email"]:
+            asyncio.create_task(send_email_bg(m["email"], subject, html))
+    return doc
+
+
+@api.get("/meetups")
+async def list_meetups(group_id: Optional[str] = None, user=Depends(get_current_user)):
+    my_groups = await db.groups.find({"member_ids": user["id"]}, {"_id": 0, "id": 1}).to_list(200)
+    my_group_ids = [g["id"] for g in my_groups]
+    q: Dict[str, Any] = {"group_id": {"$in": my_group_ids}}
+    if group_id:
+        if group_id not in my_group_ids:
+            raise HTTPException(status_code=403, detail="Not a member")
+        q = {"group_id": group_id}
+    meetups = await db.meetups.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return meetups
+
+
+@api.get("/meetups/{meetup_id}")
+async def get_meetup(meetup_id: str, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    # Attach votes
+    avails = await db.availability.find({"meetup_id": meetup_id}, {"_id": 0}).to_list(500)
+    date_votes = await db.date_votes.find({"meetup_id": meetup_id}, {"_id": 0}).to_list(500)
+    grp = await db.groups.find_one({"id": m["group_id"]}, {"_id": 0})
+    members = await db.users.find(
+        {"id": {"$in": grp["member_ids"]}}, {"_id": 0, "password_hash": 0}
+    ).to_list(200)
+    m["availability"] = avails
+    m["date_votes"] = date_votes
+    m["members"] = members
+    m["group"] = {"id": grp["id"], "name": grp["name"], "emoji": grp.get("emoji")}
+    return m
+
+
+@api.post("/meetups/{meetup_id}/availability")
+async def set_availability(meetup_id: str, body: VoteAvailabilityIn, user=Depends(get_current_user)):
+    if body.status not in ("yes", "no", "maybe"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    await db.availability.update_one(
+        {"meetup_id": meetup_id, "user_id": user["id"]},
+        {
+            "$set": {
+                "meetup_id": meetup_id,
+                "user_id": user["id"],
+                "status": body.status,
+                "updated_at": iso_now(),
+            }
+        },
+        upsert=True,
+    )
+    return {"ok": True, "status": body.status}
+
+
+@api.post("/meetups/{meetup_id}/date-votes")
+async def set_date_votes(meetup_id: str, body: VoteDateOptionIn, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    valid_ids = {o["id"] for o in m.get("date_options", [])}
+    for oid in body.option_ids:
+        if oid not in valid_ids:
+            raise HTTPException(status_code=400, detail="Invalid option id")
+    await db.date_votes.update_one(
+        {"meetup_id": meetup_id, "user_id": user["id"]},
+        {
+            "$set": {
+                "meetup_id": meetup_id,
+                "user_id": user["id"],
+                "option_ids": body.option_ids,
+                "updated_at": iso_now(),
+            }
+        },
+        upsert=True,
+    )
+    return {"ok": True, "option_ids": body.option_ids}
+
+
+@api.delete("/meetups/{meetup_id}")
+async def delete_meetup(meetup_id: str, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    if m["created_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the creator can delete")
+    await db.meetups.delete_one({"id": meetup_id})
+    await db.availability.delete_many({"meetup_id": meetup_id})
+    await db.date_votes.delete_many({"meetup_id": meetup_id})
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# Events / Birthdays
+# --------------------------------------------------------------------------
+@api.post("/events")
+async def create_event(body: EventCreate, user=Depends(get_current_user)):
+    await _ensure_member(body.group_id, user["id"])
+    if body.kind not in ("birthday", "event"):
+        raise HTTPException(status_code=400, detail="Invalid kind")
+    eid = new_id()
+    doc = {
+        "id": eid,
+        "group_id": body.group_id,
+        "title": body.title,
+        "event_date": body.event_date,
+        "kind": body.kind,
+        "description": body.description or "",
+        "recurring_yearly": body.recurring_yearly or (body.kind == "birthday"),
+        "person_name": body.person_name,
+        "created_by": user["id"],
+        "created_at": iso_now(),
+    }
+    await db.events.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/events")
+async def list_events(group_id: Optional[str] = None, user=Depends(get_current_user)):
+    my_groups = await db.groups.find({"member_ids": user["id"]}, {"_id": 0, "id": 1}).to_list(200)
+    my_group_ids = [g["id"] for g in my_groups]
+    q: Dict[str, Any] = {"group_id": {"$in": my_group_ids}}
+    if group_id:
+        if group_id not in my_group_ids:
+            raise HTTPException(status_code=403, detail="Not a member")
+        q = {"group_id": group_id}
+    events = await db.events.find(q, {"_id": 0}).to_list(1000)
+    return events
+
+
+@api.delete("/events/{event_id}")
+async def delete_event(event_id: str, user=Depends(get_current_user)):
+    ev = await db.events.find_one({"id": event_id}, {"_id": 0})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Event not found")
+    if ev["created_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the creator can delete")
+    await db.events.delete_one({"id": event_id})
+    return {"ok": True}
+
+
+def _next_occurrence(date_str: str, recurring: bool) -> Optional[date]:
+    try:
+        d = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except Exception:
+        return None
+    today = datetime.now(timezone.utc).date()
+    if recurring:
+        candidate = d.replace(year=today.year)
+        if candidate < today:
+            candidate = d.replace(year=today.year + 1)
+        return candidate
+    return d if d >= today else None
+
+
+@api.get("/dashboard/summary")
+async def dashboard_summary(user=Depends(get_current_user)):
+    my_groups = await db.groups.find({"member_ids": user["id"]}, {"_id": 0}).to_list(200)
+    group_ids = [g["id"] for g in my_groups]
+
+    # Upcoming meetups (next 60 days)
+    meetups = await db.meetups.find(
+        {"group_id": {"$in": group_ids}}, {"_id": 0}
+    ).to_list(500)
+    now = datetime.now(timezone.utc)
+    upcoming_meetups = []
+    for m in meetups:
+        when = m.get("scheduled_at")
+        if when:
+            try:
+                dt = datetime.fromisoformat(when.replace("Z", "+00:00"))
+                if dt >= now - timedelta(hours=12):
+                    upcoming_meetups.append({**m, "_sort": dt.isoformat()})
+            except Exception:
+                pass
+        else:
+            # Poll-only meetup — always include, sort by creation
+            upcoming_meetups.append({**m, "_sort": m.get("created_at", "")})
+    upcoming_meetups.sort(key=lambda x: x["_sort"])
+    for m in upcoming_meetups:
+        m.pop("_sort", None)
+
+    # Upcoming events/birthdays (next 90 days)
+    events = await db.events.find({"group_id": {"$in": group_ids}}, {"_id": 0}).to_list(1000)
+    enriched = []
+    today = now.date()
+    horizon = today + timedelta(days=90)
+    for e in events:
+        nxt = _next_occurrence(e["event_date"], e.get("recurring_yearly", False))
+        if nxt and today <= nxt <= horizon:
+            enriched.append({**e, "next_date": nxt.isoformat(), "days_until": (nxt - today).days})
+    enriched.sort(key=lambda x: x["next_date"])
+
+    return {
+        "groups": my_groups,
+        "upcoming_meetups": upcoming_meetups[:10],
+        "upcoming_events": enriched[:10],
+        "user": user,
+    }
+
+
+# --------------------------------------------------------------------------
+# Wire app
+# --------------------------------------------------------------------------
+app.include_router(api)
+
+_cors = os.environ.get("CORS_ORIGINS", "*")
+_origins = [o.strip() for o in _cors.split(",")] if _cors != "*" else ["*"]
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=_origins,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
