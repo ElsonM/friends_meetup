@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { CalendarHeart, Users, PartyPopper, Cake, LayoutDashboard, LogOut, UserCircle2, CalendarDays } from "lucide-react";
+import { CalendarHeart, Users, PartyPopper, Cake, LayoutDashboard, LogOut, UserCircle2, CalendarDays, Images } from "lucide-react";
 
 const NavItem = ({ to, icon: Icon, label, testid }) => (
   <NavLink
@@ -79,6 +79,7 @@ export default function Layout({ children }) {
           <NavItem to="/groups" icon={Users} label="Groups" testid="nav-groups-link-m" />
           <NavItem to="/meetups" icon={PartyPopper} label="Meetups" testid="nav-meetups-link-m" />
           <NavItem to="/events" icon={Cake} label="Events" testid="nav-events-link-m" />
+          <NavItem to="/memories" icon={Images} label="Memories" testid="nav-memories-link-m" />
         </div>
 
         <main className="fade-up min-w-0">{children}</main>

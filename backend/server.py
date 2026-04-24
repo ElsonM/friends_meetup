@@ -14,8 +14,10 @@ from typing import List, Optional, Dict, Any
 
 import bcrypt
 import jwt
+import requests
 import resend
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File, Form
+from fastapi.responses import Response as FResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
@@ -35,6 +37,59 @@ SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
 APP_NAME = os.environ.get("APP_NAME", "Hangout")
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
+
+# ---------- Object storage (Emergent) ----------
+STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+_storage_key: Optional[str] = None
+
+
+def init_storage() -> Optional[str]:
+    """Initialize once. Returns storage_key (or None if not configured)."""
+    global _storage_key
+    if _storage_key:
+        return _storage_key
+    if not EMERGENT_LLM_KEY:
+        return None
+    try:
+        r = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_LLM_KEY}, timeout=30)
+        r.raise_for_status()
+        _storage_key = r.json().get("storage_key")
+        return _storage_key
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Storage init failed: {e}")
+        return None
+
+
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = init_storage()
+    if not key:
+        raise HTTPException(status_code=500, detail="Storage not configured")
+    r = requests.put(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Content-Type": content_type},
+        data=data,
+        timeout=120,
+    )
+    r.raise_for_status()
+    return r.json()
+
+
+def get_object(path: str) -> tuple[bytes, str]:
+    key = init_storage()
+    if not key:
+        raise HTTPException(status_code=500, detail="Storage not configured")
+    r = requests.get(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key},
+        timeout=60,
+    )
+    r.raise_for_status()
+    return r.content, r.headers.get("Content-Type", "application/octet-stream")
+
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -222,6 +277,9 @@ async def startup():
     await db.date_votes.create_index([("meetup_id", 1), ("user_id", 1)], unique=True)
     await db.comments.create_index("meetup_id")
     await db.bring_items.create_index("meetup_id")
+    await db.photos.create_index("meetup_id")
+    await db.photos.create_index("id", unique=True)
+    init_storage()
     await seed_admin()
 
 
@@ -446,6 +504,30 @@ async def list_meetups(group_id: Optional[str] = None, user=Depends(get_current_
     return meetups
 
 
+@api.get("/meetups/past-with-photos")
+async def past_meetups_with_photos(user=Depends(get_current_user)):
+    my_groups = await db.groups.find({"member_ids": user["id"]}, {"_id": 0, "id": 1}).to_list(200)
+    group_ids = [g["id"] for g in my_groups]
+    meetups = await db.meetups.find(
+        {"group_id": {"$in": group_ids}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+    out = []
+    for m in meetups:
+        photos = await _list_photos_for_meetup(m["id"])
+        if photos:
+            m["photos"] = photos
+            m["photo_count"] = len(photos)
+            out.append(m)
+    return out
+
+
+async def _list_photos_for_meetup(meetup_id: str) -> List[Dict[str, Any]]:
+    photos = await db.photos.find(
+        {"meetup_id": meetup_id, "is_deleted": {"$ne": True}}, {"_id": 0}
+    ).sort("created_at", 1).to_list(1000)
+    return photos
+
+
 @api.get("/meetups/{meetup_id}")
 async def get_meetup(meetup_id: str, user=Depends(get_current_user)):
     m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
@@ -466,6 +548,7 @@ async def get_meetup(meetup_id: str, user=Depends(get_current_user)):
     m["date_votes"] = date_votes
     m["comments"] = comments
     m["bring_items"] = bring_items
+    m["photos"] = await _list_photos_for_meetup(meetup_id)
     m["members"] = members
     m["group"] = {"id": grp["id"], "name": grp["name"], "emoji": grp.get("emoji")}
     return m
@@ -598,6 +681,87 @@ async def delete_bring_item(meetup_id: str, item_id: str, user=Depends(get_curre
     return {"ok": True}
 
 
+# Photos
+@api.post("/meetups/{meetup_id}/photos")
+async def upload_photo(
+    meetup_id: str,
+    file: UploadFile = File(...),
+    caption: Optional[str] = Form(None),
+    user=Depends(get_current_user),
+):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    content_type = (file.content_type or "").lower()
+    if content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported image type")
+    data = await file.read()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=400, detail="Image too large (max 10MB)")
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "bin"
+    if len(ext) > 6:
+        ext = "bin"
+    photo_id = new_id()
+    path = f"hangout/meetups/{meetup_id}/{photo_id}.{ext}"
+    try:
+        result = await asyncio.to_thread(put_object, path, data, content_type)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Storage upload failed: {e}")
+        raise HTTPException(status_code=500, detail="Upload failed")
+    doc = {
+        "id": photo_id,
+        "meetup_id": meetup_id,
+        "storage_path": result.get("path", path),
+        "original_filename": file.filename or f"{photo_id}.{ext}",
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "uploaded_by": user["id"],
+        "uploader_name": user.get("name"),
+        "caption": (caption or "").strip() or None,
+        "is_deleted": False,
+        "created_at": iso_now(),
+    }
+    await db.photos.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/photos/{photo_id}/download")
+async def download_photo(photo_id: str, user=Depends(get_current_user)):
+    rec = await db.photos.find_one({"id": photo_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    # ensure user is in the group this meetup belongs to
+    m = await db.meetups.find_one({"id": rec["meetup_id"]}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    try:
+        data, ct = await asyncio.to_thread(get_object, rec["storage_path"])
+    except Exception as e:
+        logger.error(f"Storage fetch failed: {e}")
+        raise HTTPException(status_code=500, detail="Fetch failed")
+    return FResponse(
+        content=data,
+        media_type=rec.get("content_type") or ct or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@api.delete("/meetups/{meetup_id}/photos/{photo_id}")
+async def delete_photo(meetup_id: str, photo_id: str, user=Depends(get_current_user)):
+    rec = await db.photos.find_one({"id": photo_id, "meetup_id": meetup_id}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    if rec["uploaded_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the uploader can delete")
+    await db.photos.update_one({"id": photo_id}, {"$set": {"is_deleted": True}})
+    return {"ok": True}
+
+
 # ICS export
 def _ics_escape(s: str) -> str:
     return (s or "").replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", "\\n")
@@ -708,6 +872,7 @@ async def delete_meetup(meetup_id: str, user=Depends(get_current_user)):
     await db.date_votes.delete_many({"meetup_id": meetup_id})
     await db.comments.delete_many({"meetup_id": meetup_id})
     await db.bring_items.delete_many({"meetup_id": meetup_id})
+    await db.photos.update_many({"meetup_id": meetup_id}, {"$set": {"is_deleted": True}})
     return {"ok": True}
 
 

@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { api, API, formatApiErrorDetail } from "../lib/api";
 import { toast } from "sonner";
 import {
-  ArrowLeft, MapPin, Trash2, Check, X, HelpCircle, Pencil, Lock, Download, MessageCircle, Package, Send, User as UserIcon,
+  ArrowLeft, MapPin, Trash2, Check, X, HelpCircle, Pencil, Lock, Download, MessageCircle, Package, Send, User as UserIcon, Camera, Images,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
@@ -16,6 +16,10 @@ export default function MeetupDetail() {
   const [editForm, setEditForm] = useState({ title: "", place: "", description: "", scheduled_at: "" });
   const [commentText, setCommentText] = useState("");
   const [bringName, setBringName] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [caption, setCaption] = useState("");
+  const [lightboxIdx, setLightboxIdx] = useState(null);
+  const fileInputRef = useRef(null);
 
   const load = async () => {
     try {
@@ -118,6 +122,36 @@ export default function MeetupDetail() {
   const deleteBring = async (itemId) => {
     await api.delete(`/meetups/${id}/bring-items/${itemId}`);
     load();
+  };
+
+  const onFilesPicked = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    setUploading(true);
+    try {
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append("file", f);
+        if (caption.trim()) fd.append("caption", caption.trim());
+        await api.post(`/meetups/${id}/photos`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      }
+      toast.success(files.length > 1 ? `${files.length} photos added` : "Photo added");
+      setCaption("");
+      load();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Upload failed");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const deletePhoto = async (photoId) => {
+    if (!window.confirm("Delete this photo?")) return;
+    try {
+      await api.delete(`/meetups/${id}/photos/${photoId}`);
+      load();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
 
   const downloadIcs = async () => {
@@ -356,6 +390,147 @@ export default function MeetupDetail() {
           </ul>
         )}
       </section>
+
+      {/* Memories / photo gallery */}
+      <section className="brutal-card p-6 bg-[#FCE4EC]" data-testid="memories-section">
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+          <h2 className="font-heading text-xl font-bold flex items-center gap-2">
+            <Images size={18} strokeWidth={2.5} /> Memories
+            {meetup.photos?.length > 0 && (
+              <span className="brutal-pill bg-white">{meetup.photos.length}</span>
+            )}
+          </h2>
+          <div className="flex gap-2 flex-wrap items-center">
+            <input
+              className="brutal-input text-sm"
+              placeholder="Caption (optional)"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              data-testid="photo-caption-input"
+              style={{ maxWidth: 240 }}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={onFilesPicked}
+              style={{ display: "none" }}
+              data-testid="photo-file-input"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="brutal-btn bg-[#FF6B6B] text-white"
+              data-testid="upload-photo-btn"
+            >
+              <Camera size={16} strokeWidth={2.5} />
+              {uploading ? "Uploading…" : "Add photos"}
+            </button>
+          </div>
+        </div>
+
+        {(!meetup.photos || meetup.photos.length === 0) ? (
+          <div className="text-sm text-[#4B5563] italic text-center py-6">
+            No photos yet. Upload the first memory from this hangout 📸
+          </div>
+        ) : (
+          <div style={{ columnCount: 3, columnGap: "12px" }} className="masonry">
+            {meetup.photos.map((p, idx) => (
+              <div
+                key={p.id}
+                className="mb-3 brutal-card overflow-hidden bg-white cursor-pointer group relative"
+                style={{ breakInside: "avoid", WebkitColumnBreakInside: "avoid" }}
+                onClick={() => setLightboxIdx(idx)}
+                data-testid={`photo-thumb-${p.id}`}
+              >
+                <img
+                  src={`${API}/photos/${p.id}/download`}
+                  alt={p.caption || "meetup memory"}
+                  loading="lazy"
+                  className="w-full block"
+                />
+                {p.caption && (
+                  <div className="p-2 text-xs font-semibold border-t-2 border-[#1F2937] truncate">
+                    {p.caption}
+                  </div>
+                )}
+                <div className="absolute top-2 right-2 brutal-pill bg-white/90 text-[10px] opacity-0 group-hover:opacity-100 transition-opacity">
+                  {p.uploader_name || "Someone"}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Lightbox */}
+      {lightboxIdx !== null && meetup.photos?.[lightboxIdx] && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setLightboxIdx(null)}
+          data-testid="photo-lightbox"
+        >
+          <button
+            onClick={(e) => { e.stopPropagation(); setLightboxIdx(null); }}
+            className="absolute top-4 right-4 brutal-btn bg-white"
+            data-testid="lightbox-close-btn"
+          >
+            <X size={18} strokeWidth={2.5} />
+          </button>
+          {lightboxIdx > 0 && (
+            <button
+              onClick={(e) => { e.stopPropagation(); setLightboxIdx(lightboxIdx - 1); }}
+              className="absolute left-4 brutal-btn bg-white"
+              data-testid="lightbox-prev-btn"
+            >
+              <ArrowLeft size={18} strokeWidth={2.5} />
+            </button>
+          )}
+          {lightboxIdx < meetup.photos.length - 1 && (
+            <button
+              onClick={(e) => { e.stopPropagation(); setLightboxIdx(lightboxIdx + 1); }}
+              className="absolute right-4 brutal-btn bg-white"
+              data-testid="lightbox-next-btn"
+            >
+              <ArrowLeft size={18} strokeWidth={2.5} style={{ transform: "rotate(180deg)" }} />
+            </button>
+          )}
+          <div
+            className="max-w-4xl max-h-[85vh] w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={`${API}/photos/${meetup.photos[lightboxIdx].id}/download`}
+              alt={meetup.photos[lightboxIdx].caption || "memory"}
+              className="max-h-[75vh] w-auto object-contain rounded-2xl border-2 border-[#1F2937]"
+            />
+            <div className="brutal-card bg-white p-3 w-full max-w-2xl">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <div className="font-heading font-bold">
+                    {meetup.photos[lightboxIdx].caption || "Untitled memory"}
+                  </div>
+                  <div className="text-xs text-[#4B5563]">
+                    by {meetup.photos[lightboxIdx].uploader_name || "Someone"} ·{" "}
+                    {new Date(meetup.photos[lightboxIdx].created_at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                  </div>
+                </div>
+                {meetup.photos[lightboxIdx].uploaded_by === user.id && (
+                  <button
+                    onClick={() => { deletePhoto(meetup.photos[lightboxIdx].id); setLightboxIdx(null); }}
+                    className="brutal-btn bg-white text-sm"
+                    data-testid="lightbox-delete-btn"
+                  >
+                    <Trash2 size={14} strokeWidth={2.5} /> Delete
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Comments */}
       <section className="brutal-card p-6" data-testid="comments-section">

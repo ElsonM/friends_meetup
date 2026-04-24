@@ -126,3 +126,8 @@ body {
 
 /* Selection */
 ::selection { background: #FFD93D; color: #1F2937; }
+
+/* Masonry columns responsive */
+.masonry { column-count: 1; }
+@media (min-width: 640px) { .masonry { column-count: 2; } }
+@media (min-width: 1024px) { .masonry { column-count: 3; } }
