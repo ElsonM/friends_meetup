@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { CalendarHeart, Users, PartyPopper, Cake, LayoutDashboard, LogOut, UserCircle2 } from "lucide-react";
+import { CalendarHeart, Users, PartyPopper, Cake, LayoutDashboard, LogOut, UserCircle2, CalendarDays } from "lucide-react";
 
 const NavItem = ({ to, icon: Icon, label, testid }) => (
   <NavLink
@@ -58,6 +58,7 @@ export default function Layout({ children }) {
       <div className="max-w-6xl mx-auto px-4 sm:px-8 py-8 grid grid-cols-1 md:grid-cols-[220px_1fr] gap-8">
         <aside className="hidden md:flex flex-col gap-2">
           <NavItem to="/" icon={LayoutDashboard} label="Dashboard" testid="nav-dashboard-link" />
+          <NavItem to="/calendar" icon={CalendarDays} label="Calendar" testid="nav-calendar-link" />
           <NavItem to="/groups" icon={Users} label="Groups" testid="nav-groups-link" />
           <NavItem to="/meetups" icon={PartyPopper} label="Meetups" testid="nav-meetups-link" />
           <NavItem to="/events" icon={Cake} label="Birthdays & Events" testid="nav-events-link" />
@@ -74,6 +75,7 @@ export default function Layout({ children }) {
         {/* Mobile nav */}
         <div className="md:hidden flex gap-2 overflow-x-auto -mx-2 px-2 pb-2">
           <NavItem to="/" icon={LayoutDashboard} label="Home" testid="nav-dashboard-link-m" />
+          <NavItem to="/calendar" icon={CalendarDays} label="Calendar" testid="nav-calendar-link-m" />
           <NavItem to="/groups" icon={Users} label="Groups" testid="nav-groups-link-m" />
           <NavItem to="/meetups" icon={PartyPopper} label="Meetups" testid="nav-meetups-link-m" />
           <NavItem to="/events" icon={Cake} label="Events" testid="nav-events-link-m" />

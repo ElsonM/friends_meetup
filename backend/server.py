@@ -176,6 +176,25 @@ class VoteDateOptionIn(BaseModel):
     option_ids: List[str]  # user's selected options (can be empty to clear)
 
 
+class MeetupPatch(BaseModel):
+    title: Optional[str] = None
+    place: Optional[str] = None
+    description: Optional[str] = None
+    scheduled_at: Optional[str] = None
+
+
+class FinalizeIn(BaseModel):
+    option_id: str
+
+
+class CommentIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class BringItemIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
 class EventCreate(BaseModel):
     group_id: str
     title: str = Field(min_length=1, max_length=120)
@@ -201,6 +220,8 @@ async def startup():
     await db.events.create_index("group_id")
     await db.availability.create_index([("meetup_id", 1), ("user_id", 1)], unique=True)
     await db.date_votes.create_index([("meetup_id", 1), ("user_id", 1)], unique=True)
+    await db.comments.create_index("meetup_id")
+    await db.bring_items.create_index("meetup_id")
     await seed_admin()
 
 
@@ -434,15 +455,197 @@ async def get_meetup(meetup_id: str, user=Depends(get_current_user)):
     # Attach votes
     avails = await db.availability.find({"meetup_id": meetup_id}, {"_id": 0}).to_list(500)
     date_votes = await db.date_votes.find({"meetup_id": meetup_id}, {"_id": 0}).to_list(500)
+    comments = await db.comments.find({"meetup_id": meetup_id}, {"_id": 0}).sort("created_at", 1).to_list(1000)
+    bring_items = await db.bring_items.find({"meetup_id": meetup_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
     grp = await db.groups.find_one({"id": m["group_id"]}, {"_id": 0})
     members = await db.users.find(
         {"id": {"$in": grp["member_ids"]}}, {"_id": 0, "password_hash": 0}
     ).to_list(200)
+    m.setdefault("poll_closed", False)
     m["availability"] = avails
     m["date_votes"] = date_votes
+    m["comments"] = comments
+    m["bring_items"] = bring_items
     m["members"] = members
     m["group"] = {"id": grp["id"], "name": grp["name"], "emoji": grp.get("emoji")}
     return m
+
+
+@api.patch("/meetups/{meetup_id}")
+async def update_meetup(meetup_id: str, body: MeetupPatch, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    if m["created_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the creator can edit")
+    updates = {k: v for k, v in body.model_dump(exclude_none=True).items()}
+    if not updates:
+        return m
+    await db.meetups.update_one({"id": meetup_id}, {"$set": updates})
+    updated = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    return updated
+
+
+@api.post("/meetups/{meetup_id}/finalize")
+async def finalize_meetup(meetup_id: str, body: FinalizeIn, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    if m["created_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the creator can finalize")
+    options = m.get("date_options") or []
+    chosen = next((o for o in options if o["id"] == body.option_id), None)
+    if not chosen:
+        raise HTTPException(status_code=400, detail="Invalid option id")
+    await db.meetups.update_one(
+        {"id": meetup_id},
+        {"$set": {"scheduled_at": chosen["datetime"], "poll_closed": True, "winning_option_id": body.option_id}},
+    )
+    # email members
+    grp = await db.groups.find_one({"id": m["group_id"]}, {"_id": 0})
+    member_emails = await db.users.find(
+        {"id": {"$in": grp["member_ids"]}}, {"_id": 0, "email": 1, "name": 1}
+    ).to_list(200)
+    when = datetime.fromisoformat(chosen["datetime"].replace("Z", "+00:00")).strftime("%a %b %d, %H:%M UTC")
+    subject = f"Locked in: {m['title']} — {when}"
+    html = f"""
+    <div style='font-family:Nunito,sans-serif'>
+      <h2>🎉 It's official!</h2>
+      <p><b>{m['title']}</b> at <b>{m['place']}</b></p>
+      <p><b>When:</b> {when}</p>
+      <p>See you there!</p>
+    </div>
+    """
+    for em in member_emails:
+        if em.get("email") and em["email"] != user["email"]:
+            asyncio.create_task(send_email_bg(em["email"], subject, html))
+    updated = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    return updated
+
+
+# Comments
+@api.post("/meetups/{meetup_id}/comments")
+async def add_comment(meetup_id: str, body: CommentIn, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    doc = {
+        "id": new_id(),
+        "meetup_id": meetup_id,
+        "user_id": user["id"],
+        "user_name": user.get("name"),
+        "text": body.text.strip(),
+        "created_at": iso_now(),
+    }
+    await db.comments.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/meetups/{meetup_id}/comments/{comment_id}")
+async def delete_comment(meetup_id: str, comment_id: str, user=Depends(get_current_user)):
+    c = await db.comments.find_one({"id": comment_id, "meetup_id": meetup_id}, {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    if c["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the author can delete")
+    await db.comments.delete_one({"id": comment_id})
+    return {"ok": True}
+
+
+# Bring items
+@api.post("/meetups/{meetup_id}/bring-items")
+async def add_bring_item(meetup_id: str, body: BringItemIn, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    doc = {
+        "id": new_id(),
+        "meetup_id": meetup_id,
+        "name": body.name.strip(),
+        "claimed_by": None,
+        "created_by": user["id"],
+        "created_at": iso_now(),
+    }
+    await db.bring_items.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.post("/meetups/{meetup_id}/bring-items/{item_id}/claim")
+async def claim_bring_item(meetup_id: str, item_id: str, user=Depends(get_current_user)):
+    item = await db.bring_items.find_one({"id": item_id, "meetup_id": meetup_id}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    await _ensure_member(m["group_id"], user["id"])
+    # Toggle: if I claimed it, release; if unclaimed or someone else claimed, take it
+    new_claimed = None if item.get("claimed_by") == user["id"] else user["id"]
+    await db.bring_items.update_one({"id": item_id}, {"$set": {"claimed_by": new_claimed}})
+    return {"ok": True, "claimed_by": new_claimed}
+
+
+@api.delete("/meetups/{meetup_id}/bring-items/{item_id}")
+async def delete_bring_item(meetup_id: str, item_id: str, user=Depends(get_current_user)):
+    item = await db.bring_items.find_one({"id": item_id, "meetup_id": meetup_id}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    if item["created_by"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Only the creator can delete")
+    await db.bring_items.delete_one({"id": item_id})
+    return {"ok": True}
+
+
+# ICS export
+def _ics_escape(s: str) -> str:
+    return (s or "").replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", "\\n")
+
+
+def _ics_dt(iso_str: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+@api.get("/meetups/{meetup_id}/ics")
+async def meetup_ics(meetup_id: str, user=Depends(get_current_user)):
+    m = await db.meetups.find_one({"id": meetup_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Meetup not found")
+    await _ensure_member(m["group_id"], user["id"])
+    if not m.get("scheduled_at"):
+        raise HTTPException(status_code=400, detail="Meetup has no scheduled date yet")
+    start_dt = datetime.fromisoformat(m["scheduled_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
+    end_dt = start_dt + timedelta(hours=2)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        f"PRODID:-//{APP_NAME}//Meetup//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{m['id']}@hangout",
+        f"DTSTAMP:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTEND:{end_dt.strftime('%Y%m%dT%H%M%SZ')}",
+        f"SUMMARY:{_ics_escape(m['title'])}",
+        f"LOCATION:{_ics_escape(m['place'])}",
+        f"DESCRIPTION:{_ics_escape(m.get('description') or '')}",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    body = "\r\n".join(lines) + "\r\n"
+    from fastapi.responses import Response as FResponse
+    fname = (m["title"].replace(" ", "_") or "meetup") + ".ics"
+    return FResponse(
+        content=body,
+        media_type="text/calendar",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @api.post("/meetups/{meetup_id}/availability")
@@ -503,6 +706,8 @@ async def delete_meetup(meetup_id: str, user=Depends(get_current_user)):
     await db.meetups.delete_one({"id": meetup_id})
     await db.availability.delete_many({"meetup_id": meetup_id})
     await db.date_votes.delete_many({"meetup_id": meetup_id})
+    await db.comments.delete_many({"meetup_id": meetup_id})
+    await db.bring_items.delete_many({"meetup_id": meetup_id})
     return {"ok": True}
 
 

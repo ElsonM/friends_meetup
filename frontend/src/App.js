@@ -15,6 +15,7 @@ import Meetups from "./pages/Meetups";
 import MeetupDetail from "./pages/MeetupDetail";
 import Events from "./pages/Events";
 import Profile from "./pages/Profile";
+import Calendar from "./pages/Calendar";
 
 const wrap = (el) => (
   <ProtectedRoute>
@@ -36,6 +37,7 @@ function App() {
           <Route path="/meetups" element={wrap(<Meetups />)} />
           <Route path="/meetups/:id" element={wrap(<MeetupDetail />)} />
           <Route path="/events" element={wrap(<Events />)} />
+          <Route path="/calendar" element={wrap(<Calendar />)} />
           <Route path="/profile" element={wrap(<Profile />)} />
         </Routes>
       </BrowserRouter>
