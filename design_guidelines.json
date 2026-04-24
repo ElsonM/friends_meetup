@@ -1,0 +1,144 @@
+{
+  "theme": "light",
+  "archetype": "Archetype 6: Vibrant Play mixed with Soft Neo-Brutalist elements",
+  "design_philosophy": "A warm, playful, and tactile environment that feels like organizing a hangout with friends. Avoids the 'sterile SaaS' look by using rounded typography, soft backgrounds, vibrant primary colors, and bold, playful solid-shadow borders that evoke a 'board game' or 'scrapbook' tactile feel.",
+  "colors": {
+    "background": {
+      "default": "#FDFBF7",
+      "card": "#FFFFFF",
+      "accent_yellow": "#FFF3C7",
+      "accent_blue": "#E3F2FD",
+      "accent_pink": "#FCE4EC"
+    },
+    "text": {
+      "primary": "#1F2937",
+      "secondary": "#4B5563",
+      "tertiary": "#9CA3AF"
+    },
+    "primary": {
+      "main": "#FF6B6B",
+      "hover": "#FF5252",
+      "foreground": "#FFFFFF"
+    },
+    "secondary": {
+      "main": "#FFD93D",
+      "hover": "#FFC107",
+      "foreground": "#1F2937"
+    },
+    "status": {
+      "success": "#6BCB77",
+      "warning": "#FFD93D",
+      "error": "#FF6B6B",
+      "info": "#4D96FF"
+    },
+    "border": "#1F2937"
+  },
+  "typography": {
+    "font_families": {
+      "heading": "'Fredoka', sans-serif",
+      "body": "'Nunito', sans-serif",
+      "mono": "'JetBrains Mono', monospace"
+    },
+    "sizes": {
+      "h1": "text-4xl sm:text-5xl font-semibold tracking-tight",
+      "h2": "text-2xl sm:text-3xl font-semibold tracking-tight",
+      "h3": "text-xl sm:text-2xl font-medium",
+      "h4": "text-lg sm:text-xl font-medium",
+      "body_lg": "text-lg leading-relaxed",
+      "body_base": "text-base leading-relaxed",
+      "body_sm": "text-sm leading-normal",
+      "label": "text-xs font-bold uppercase tracking-[0.1em]"
+    }
+  },
+  "spacing_and_layout": {
+    "general": "Generous spacing. Use p-6, p-8, p-12 to create breathing room.",
+    "dashboard_grid": "Grid-cols-1 md:grid-cols-4 gap-6. Main content takes col-span-3, sidebar takes col-span-1. Apply 'align-self: stretch' to widgets.",
+    "container_max_width": "max-w-6xl mx-auto",
+    "bento_grid": "For highlighting features or mixed content, use wide gaps (gap-6 or gap-8) with asymmetric spans."
+  },
+  "component_rules": {
+    "cards": {
+      "style": "Tactile Neo-Brutalism: bg-white rounded-2xl border-2 border-[#1F2937] shadow-[4px_4px_0px_0px_rgba(31,41,55,1)]",
+      "hover_state": "hover:-translate-y-1 hover:shadow-[6px_6px_0px_0px_rgba(31,41,55,1)] transition-all duration-200"
+    },
+    "buttons": {
+      "primary": "bg-[#FF6B6B] text-white rounded-xl border-2 border-[#1F2937] shadow-[3px_3px_0px_0px_rgba(31,41,55,1)] hover:translate-y-[2px] hover:shadow-[1px_1px_0px_0px_rgba(31,41,55,1)] active:translate-y-[3px] active:shadow-none transition-all px-6 py-3 font-semibold",
+      "secondary": "bg-[#FFD93D] text-[#1F2937] rounded-xl border-2 border-[#1F2937] shadow-[3px_3px_0px_0px_rgba(31,41,55,1)] hover:translate-y-[2px] hover:shadow-[1px_1px_0px_0px_rgba(31,41,55,1)] active:translate-y-[3px] active:shadow-none transition-all px-6 py-3 font-semibold",
+      "ghost": "bg-transparent text-[#1F2937] hover:bg-black/5 rounded-xl px-6 py-3 font-semibold transition-colors"
+    },
+    "inputs": {
+      "style": "bg-white border-2 border-[#1F2937] rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#FF6B6B]/20 focus:border-[#FF6B6B] transition-all",
+      "labels": "font-semibold text-sm mb-1.5 block text-[#1F2937]"
+    },
+    "avatars": {
+      "style": "rounded-full border-2 border-[#1F2937] object-cover bg-[#FFF3C7]"
+    },
+    "pills_and_badges": {
+      "style": "rounded-full border-2 border-[#1F2937] px-3 py-1 text-xs font-bold font-heading inline-flex items-center gap-1 bg-[#E3F2FD] text-[#1F2937]"
+    },
+    "voting_bars": {
+      "yes": "bg-[#6BCB77] h-3 rounded-full border-2 border-[#1F2937]",
+      "no": "bg-[#FF6B6B] h-3 rounded-full border-2 border-[#1F2937]",
+      "maybe": "bg-[#FFD93D] h-3 rounded-full border-2 border-[#1F2937]"
+    }
+  },
+  "navigation": {
+    "header": "Sticky top-0 z-50 bg-[#FDFBF7]/90 backdrop-blur-md border-b-2 border-[#1F2937] px-6 py-4 flex items-center justify-between",
+    "logo": "font-heading text-2xl font-bold flex items-center gap-2 text-[#1F2937]"
+  },
+  "icons": {
+    "library": "lucide-react",
+    "style": "stroke-[2.5px] to match the playful, chunky UI feel"
+  },
+  "interactive_and_motion": {
+    "hover_effects": "Distinct physical press feeling. Elements should feel like physical buttons pushing down (translate-y, shadow reduction).",
+    "transitions": "Spring animations for dialogs/modals if framer-motion is used. Otherwise, standard ease-out transitions. Duration 200ms."
+  },
+  "media_and_images": {
+    "login_hero": {
+      "url": "https://images.unsplash.com/photo-1642775073532-65020022b8d0?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzV8MHwxfHNlYXJjaHw0fHxncm91cCUyMG9mJTIwZnJpZW5kcyUyMGxhdWdoaW5nfGVufDB8fHx8MTc3Njk1MjQ2MHww&ixlib=rb-4.1.0&q=85",
+      "description": "Group of friends laughing at the beach, to be used for the login/signup page visual."
+    },
+    "dashboard_highlights": [
+      {
+        "url": "https://images.pexels.com/photos/8445576/pexels-photo-8445576.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Group of friends having fun. Use for 'Past Meetups' or group banner."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1744943776128-dcaba0435d9b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzV8MHwxfHNlYXJjaHwxfHxncm91cCUyMG9mJTIwZnJpZW5kcyUyMGxhdWdoaW5nfGVufDB8fHx8MTc3Njk1MjQ2MHww&ixlib=rb-4.1.0&q=85",
+        "description": "Friends sitting by the ocean."
+      }
+    ],
+    "birthdays": [
+      {
+        "url": "https://images.pexels.com/photos/30665206/pexels-photo-30665206.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Vibrant birthday cake. Use for birthday reminders or upcoming birthday widget."
+      },
+      {
+        "url": "https://images.pexels.com/photos/3905853/pexels-photo-3905853.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Pastel balloons floating. Use for event covers."
+      }
+    ],
+    "avatars": [
+      "https://images.unsplash.com/photo-1565069859254-6248c5a4bc67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzV8MHwxfHNlYXJjaHwyfHxjaGVlcmZ1bCUyMHBvcnRyYWl0fGVufDB8fHx8MTc3Njk1MjQ3M3ww&ixlib=rb-4.1.0&q=85",
+      "https://images.pexels.com/photos/8551914/pexels-photo-8551914.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "https://images.unsplash.com/photo-1580489944761-15a19d654956?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzV8MHwxfHNlYXJjaHwzfHxjaGVlcmZ1bCUyMHBvcnRyYWl0fGVufDB8fHx8MTc3Njk1MjQ3M3ww&ixlib=rb-4.1.0&q=85"
+    ]
+  },
+  "data_testid_conventions": {
+    "format": "kebab-case, role-based",
+    "examples": [
+      "data-testid='login-submit-button'",
+      "data-testid='create-meetup-button'",
+      "data-testid='vote-yes-button'",
+      "data-testid='nav-dashboard-link'"
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Load Fredoka and Nunito fonts from Google Fonts in index.html.",
+    "Do NOT use pure minimalist clean 'SaaS' look. Apply the hard border (border-2 border-[#1F2937]) and hard drop shadow (shadow-[4px_4px_0px_0px_rgba(31,41,55,1)]) to cards, buttons, and inputs to create the playful, tactile feel.",
+    "Use Shadcn components but override their default subtle borders and soft shadows with our tactile brutalist styles defined in component_rules.",
+    "For the Voting feature, create clear visual distinction between Yes (Mint), No (Red), and Maybe (Yellow) options.",
+    "Ensure all interactive elements have hover and active states that mimic physical button presses (translate-y down and reduce shadow)."
+  ]
+}
