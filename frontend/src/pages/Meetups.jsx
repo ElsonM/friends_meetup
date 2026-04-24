@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { toast } from "sonner";
-import { Plus, MapPin, X } from "lucide-react";
+import { Plus, MapPin, X, Filter } from "lucide-react";
 
 export default function Meetups() {
   const [params, setParams] = useSearchParams();
@@ -10,6 +10,7 @@ export default function Meetups() {
   const shouldOpen = params.get("new") === "1";
   const [meetups, setMeetups] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [filterGroupId, setFilterGroupId] = useState(groupParam || "all");
   const [showNew, setShowNew] = useState(shouldOpen);
   const [form, setForm] = useState({
     group_id: groupParam,
@@ -22,12 +23,38 @@ export default function Meetups() {
   });
 
   const load = async () => {
-    const [g, m] = await Promise.all([api.get("/groups"), api.get(groupParam ? `/meetups?group_id=${groupParam}` : "/meetups")]);
+    const [g, m] = await Promise.all([api.get("/groups"), api.get("/meetups")]);
     setGroups(g.data);
     setMeetups(m.data);
     if (g.data.length && !form.group_id) setForm((f) => ({ ...f, group_id: g.data[0].id }));
   };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [groupParam]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  // keep filter in sync with URL
+  useEffect(() => {
+    setFilterGroupId(groupParam || "all");
+  }, [groupParam]);
+
+  const selectFilter = (gid) => {
+    setFilterGroupId(gid);
+    if (gid === "all") params.delete("group");
+    else params.set("group", gid);
+    setParams(params, { replace: true });
+  };
+
+  const groupById = useMemo(() => Object.fromEntries(groups.map((g) => [g.id, g])), [groups]);
+  const filteredMeetups = useMemo(
+    () => (filterGroupId === "all" ? meetups : meetups.filter((m) => m.group_id === filterGroupId)),
+    [meetups, filterGroupId]
+  );
+  const grouped = useMemo(() => {
+    const map = new Map();
+    filteredMeetups.forEach((m) => {
+      if (!map.has(m.group_id)) map.set(m.group_id, []);
+      map.get(m.group_id).push(m);
+    });
+    return Array.from(map.entries());
+  }, [filteredMeetups]);
 
   const create = async (e) => {
     e.preventDefault();
@@ -140,31 +167,97 @@ export default function Meetups() {
         </form>
       )}
 
-      {meetups.length === 0 ? (
+      {groups.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap" data-testid="meetup-filter-bar">
+          <span className="brutal-pill bg-white"><Filter size={12} strokeWidth={2.5} /> Filter</span>
+          <FilterChip active={filterGroupId === "all"} onClick={() => selectFilter("all")} testid="filter-meetups-all">
+            All groups · {meetups.length}
+          </FilterChip>
+          {groups.map((g) => {
+            const count = meetups.filter((m) => m.group_id === g.id).length;
+            return (
+              <FilterChip
+                key={g.id}
+                active={filterGroupId === g.id}
+                onClick={() => selectFilter(g.id)}
+                testid={`filter-meetups-${g.id}`}
+              >
+                {g.emoji || "🎉"} {g.name} · {count}
+              </FilterChip>
+            );
+          })}
+        </div>
+      )}
+
+      {filteredMeetups.length === 0 ? (
         <div className="brutal-card p-10 text-center">
-          <div className="font-heading font-bold text-xl">No meetups yet</div>
+          <div className="font-heading font-bold text-xl">
+            {filterGroupId === "all" ? "No meetups yet" : "No meetups in this group"}
+          </div>
           <div className="text-sm text-[#4B5563] mt-1">Plan one to get the crew together.</div>
+        </div>
+      ) : filterGroupId === "all" ? (
+        <div className="space-y-8">
+          {grouped.map(([gid, items]) => {
+            const g = groupById[gid];
+            return (
+              <section key={gid} data-testid={`meetups-section-${gid}`}>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="font-heading text-xl font-bold flex items-center gap-2">
+                    <span>{g?.emoji || "🎉"}</span>
+                    <span>{g?.name || "Group"}</span>
+                    <span className="brutal-pill bg-[#E3F2FD]">{items.length}</span>
+                  </h2>
+                  <Link to={`/meetups?group=${gid}`} className="text-sm font-bold underline" data-testid={`meetups-view-group-${gid}`}>View only</Link>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {items.map((m) => <MeetupCard key={m.id} m={m} />)}
+                </div>
+              </section>
+            );
+          })}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {meetups.map((m) => (
-            <Link to={`/meetups/${m.id}`} key={m.id} className="brutal-card brutal-card-hover p-5" data-testid={`meetup-card-${m.id}`}>
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="font-heading font-bold text-xl">{m.title}</div>
-                  <div className="text-sm text-[#4B5563] flex items-center gap-1 mt-1">
-                    <MapPin size={14} strokeWidth={2.5} /> {m.place}
-                  </div>
-                </div>
-                <div className="brutal-pill bg-[#E3F2FD] whitespace-nowrap">
-                  {m.scheduled_at ? new Date(m.scheduled_at).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : `Poll · ${m.date_options?.length || 0}`}
-                </div>
-              </div>
-              {m.description && <div className="text-sm mt-2 text-[#4B5563]">{m.description}</div>}
-            </Link>
-          ))}
+          {filteredMeetups.map((m) => <MeetupCard key={m.id} m={m} />)}
         </div>
       )}
     </div>
+  );
+}
+
+function FilterChip({ active, onClick, children, testid }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-testid={testid}
+      className={`brutal-pill transition-all ${
+        active
+          ? "bg-[#FFD93D] shadow-[2px_2px_0_0_rgba(31,41,55,1)]"
+          : "bg-white hover:bg-[#FFF3C7]"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function MeetupCard({ m }) {
+  return (
+    <Link to={`/meetups/${m.id}`} className="brutal-card brutal-card-hover p-5" data-testid={`meetup-card-${m.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="font-heading font-bold text-xl">{m.title}</div>
+          <div className="text-sm text-[#4B5563] flex items-center gap-1 mt-1">
+            <MapPin size={14} strokeWidth={2.5} /> {m.place}
+          </div>
+        </div>
+        <div className="brutal-pill bg-[#E3F2FD] whitespace-nowrap">
+          {m.scheduled_at ? new Date(m.scheduled_at).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : `Poll · ${m.date_options?.length || 0}`}
+        </div>
+      </div>
+      {m.description && <div className="text-sm mt-2 text-[#4B5563]">{m.description}</div>}
+    </Link>
   );
 }
