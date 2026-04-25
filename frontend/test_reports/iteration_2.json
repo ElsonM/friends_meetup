@@ -1,0 +1,29 @@
+{
+  "summary": "Iteration 2: focused testing of the 6 NEW features (PATCH meetup, finalize poll, comments, bring-items, ICS export, calendar month view). Backend: extended /app/backend/tests/backend_test.py with 11 new pytest cases — all 25/25 tests pass. Frontend: smoke-tested login, Calendar page (prev/next/today, today-highlight), sidebar active-state for Calendar nav, MeetupDetail edit modal (save persists), ICS download (file downloaded as .ics), Locked-in badge + Closed pill after finalize, comment add, bring-item add/claim-toggle/release/delete — all working. Resend is still no-op (expected, no API key).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/backend_test.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py finalize_meetup: sets scheduled_at from chosen option.datetime without validation — relies on earlier create-time validation of date_options format. Safe for current UI but consider validating ISO format.",
+    "server.py PATCH /meetups/{id}: allows editing scheduled_at even after poll_closed=true. Spec confirms this is intentional (manual override), but UI could show a warning badge.",
+    "server.py delete_meetup: correctly cascades delete of availability, date_votes, comments, bring_items — good.",
+    "MeetupDetail.jsx: download-ics-btn is conditional on meetup.scheduled_at — correct; matches backend 400 behavior. On the UI, finalizing a poll also sets scheduled_at so the button becomes visible afterward (verified).",
+    "Calendar.jsx: recurring birthdays correctly map via recurring_yearly — visible on any year navigated to (verified April 2026 + month-shift work).",
+    "bring_item claim toggle server-side returns {claimed_by: uid|null}; UI label flips between ‘I\\'ll bring it’ and ‘Release’ — verified.",
+    "CORS still allow_origins=['*'] with allow_credentials=True — browsers ignore wildcard when credentials involved; works on same preview origin but should be pinned for prod.",
+    "Mongo ObjectId _id excluded in all find queries via {_id: 0} — clean.",
+    "No data-testid missing on any of the new interactive elements (edit modal, bring, comments, finalize, ICS, calendar nav)."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "100% (25/25 pytest)", "frontend": "100% for tested flows (calendar nav, meetup edit, comments, bring items, ICS download, finalized-poll rendering)"},
+  "test_credentials": "admin@meetup.app / admin123 (verified)",
+  "seed_data_creation": "Created TEST_ prefixed user2 sessions, groups, meetups (TEST_NewFeat, TEST_UI_Finalize, TEST_Cleanup, TEST_NoDate, TEST_Shared). Admin seeded by backend.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All new endpoints covered via /app/backend/tests/backend_test.py (11 new tests under 'NEW FEATURES' section). Playwright run confirmed: edit modal persists, ICS download triggers file, finalize sets Locked-in + Closed pills, calendar nav highlights. Use data-testid selectors: download-ics-btn, edit-meetup-btn, edit-title-input, save-edit-btn, finalize-option-<id>, comment-input, submit-comment-btn, bring-name-input, add-bring-btn, claim-bring-<id>, delete-bring-<id>, nav-calendar-link, calendar-prev/next/today/month-label, cal-item-<id>."
+}
